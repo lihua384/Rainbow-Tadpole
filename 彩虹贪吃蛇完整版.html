@@ -1,0 +1,339 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <title>Cyber Bio-Clock Wallpaper</title>
+    <style>
+        body, html {
+            margin: 0;
+            padding: 0;
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            background-color: #000000;
+            font-family: 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+            cursor: none;
+        }
+
+        /* --- 时钟容器 (位于底层) --- */
+        #clock-container {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            text-align: center;
+            z-index: 1;
+            pointer-events: none;
+            user-select: none;
+        }
+
+        #time-display {
+            /* 【调整】时间字体稍大，与日期形成更好比例 */
+            font-size: 5vw;
+            font-weight: 300;
+            color: #e0ffff;
+            letter-spacing: 2px;
+            text-shadow: 
+                0 0 10px rgba(0, 255, 255, 0.5),
+                0 0 20px rgba(0, 255, 255, 0.3);
+        }
+
+        #date-display {
+            /* 【调整】日期字体稍小，突出主次关系 */
+            margin-top: 10px;
+            font-size: 1.0vw;
+            color: #8899a6;
+            letter-spacing: 1px;
+        }
+
+        /* --- Canvas 画布 (位于顶层) --- */
+        canvas {
+            display: block;
+            position: absolute;
+            top: 0;
+            left: 0;
+            z-index: 2;
+        }
+    </style>
+</head>
+<body>
+
+    <!-- 时钟层 -->
+    <div id="clock-container">
+        <div id="time-display">00:00:00</div>
+        <div id="date-display">Loading...</div>
+    </div>
+
+    <!-- 绘图层 -->
+    <canvas id="canvas"></canvas>
+
+<script>
+/**
+ * 1. 基础设置与事件监听
+ */
+const canvas = document.getElementById('canvas');
+const ctx = canvas.getContext('2d');
+let width, height;
+
+// 鼠标状态
+let mouse = { x: window.innerWidth / 2, y: window.innerHeight / 2 };
+let isMouseDown = false; // 仅用于控制冲刺
+
+// 初始化尺寸
+function resize() {
+    width = window.innerWidth;
+    height = window.innerHeight;
+    canvas.width = width;
+    canvas.height = height;
+}
+window.addEventListener('resize', resize);
+resize();
+
+// 鼠标/触摸交互
+window.addEventListener('mousemove', e => {
+    mouse.x = e.clientX;
+    mouse.y = e.clientY;
+});
+window.addEventListener('mousedown', () => isMouseDown = true);
+window.addEventListener('mouseup', () => isMouseDown = false);
+
+
+/**
+ * 2. 宇宙背景系统 (带不规则浮游感的星星)
+ */
+const stars = [];
+const STAR_COUNT = 150;
+
+class Star {
+    constructor() {
+        this.reset(true); // true表示随机位置，false表示从边缘重生
+    }
+    
+    reset(randomPos = false) {
+        if (randomPos) {
+            this.x = Math.random() * width;
+            this.y = Math.random() * height;
+        } else {
+            // 从屏幕外随机位置重生
+            const side = Math.floor(Math.random() * 4);
+            if (side === 0) { this.x = -10; this.y = Math.random() * height; }
+            else if (side === 1) { this.x = width + 10; this.y = Math.random() * height; }
+            else if (side === 2) { this.x = Math.random() * width; this.y = -10; }
+            else { this.x = Math.random() * width; this.y = height + 10; }
+        }
+        
+        this.size = Math.random() * 1.5 + 0.5;
+        this.alpha = Math.random() * 0.5 + 0.3;
+        
+        // 【关键】赋予每颗星星独立的漂浮速度，模拟失重感
+        this.vx = (Math.random() - 0.5) * 0.3; // X轴漂移速度
+        this.vy = (Math.random() - 0.5) * 0.3; // Y轴漂移速度
+        
+        // 闪烁参数
+        this.flashSpeed = Math.random() * 0.02 + 0.005;
+        this.flashDir = 1;
+    }
+    
+    update() {
+        // 位置更新：不规则浮游
+        this.x += this.vx;
+        this.y += this.vy;
+        
+        // 闪烁更新
+        this.alpha += this.flashSpeed * this.flashDir;
+        if (this.alpha >= 0.8 || this.alpha <= 0.2) {
+            this.flashDir *= -1;
+        }
+        
+        // 边界检查：漂出屏幕后从对侧重生
+        if (this.x < -20 || this.x > width + 20 || this.y < -20 || this.y > height + 20) {
+            this.reset(false);
+        }
+    }
+    
+    draw() {
+        ctx.fillStyle = `rgba(255, 255, 255, ${this.alpha})`;
+        ctx.beginPath();
+        ctx.arc(this.x, this.y, this.size, 0, Math.PI * 2);
+        ctx.fill();
+    }
+}
+
+// 初始化星星
+for(let i = 0; i < STAR_COUNT; i++) {
+    stars.push(new Star());
+}
+
+
+/**
+ * 3. 电子生物核心逻辑 (保持原版手感)
+ */
+const config = {
+    segmentCount: 20,
+    segmentLength: 12,
+    baseSize: 16,
+    tailTaper: 0.92,
+    speedBase: 0.035,     // 日常慵懒速度
+    speedBoost: 0.25,     // 按住左键极速冲刺
+    colorSpeed: 2,
+};
+
+class Segment {
+    constructor(x, y, index) {
+        this.x = x;
+        this.y = y;
+        this.index = index;
+        this.angle = 0;
+    }
+}
+
+class Creature {
+    constructor() {
+        this.segments = [];
+        for (let i = 0; i < config.segmentCount; i++) {
+            this.segments.push(new Segment(width / 2, height / 2 + i * config.segmentLength, i));
+        }
+        this.hue = 0;
+        this.time = 0;
+    }
+
+    update() {
+        this.time += 0.1;
+
+        const targetSpeed = isMouseDown ? config.speedBoost : config.speedBase;
+
+        // 1. 头部跟随
+        let head = this.segments[0];
+        let dx = mouse.x - head.x;
+        let dy = mouse.y - head.y;
+        let angle = Math.atan2(dy, dx);
+
+        head.x += dx * targetSpeed;
+        head.y += dy * targetSpeed;
+        head.angle = angle;
+
+        // 2. 身体拖拽
+        for (let i = 1; i < this.segments.length; i++) {
+            let prev = this.segments[i - 1];
+            let curr = this.segments[i];
+
+            let dx = prev.x - curr.x;
+            let dy = prev.y - curr.y;
+            let dist = Math.sqrt(dx * dx + dy * dy);
+            let angle = Math.atan2(dy, dx);
+
+            if (dist > config.segmentLength) {
+                let tx = prev.x - Math.cos(angle) * config.segmentLength;
+                let ty = prev.y - Math.sin(angle) * config.segmentLength;
+                curr.x = tx;
+                curr.y = ty;
+            } else {
+                let moveSpeed = Math.sqrt((mouse.x - head.x)**2 + (mouse.y - head.y)**2);
+                let wave = Math.sin(this.time - i * 0.3) * (moveSpeed * 0.05);
+                curr.x += (prev.x - curr.x) * 0.5 + wave * Math.cos(angle + Math.PI/2);
+                curr.y += (prev.y - curr.y) * 0.5 + wave * Math.sin(angle + Math.PI/2);
+            }
+            curr.angle = angle;
+        }
+
+        this.hue = (this.hue + config.colorSpeed) % 360;
+    }
+
+    draw() {
+        // 绘制身体
+        for (let i = this.segments.length - 1; i >= 0; i--) {
+            let s = this.segments[i];
+            let size = config.baseSize * Math.pow(config.tailTaper, i);
+
+            let nodeHue = (this.hue + i * 5) % 360;
+            ctx.fillStyle = `hsl(${nodeHue}, 70%, 50%)`;
+
+            ctx.beginPath();
+            ctx.arc(s.x, s.y, size, 0, Math.PI * 2);
+            ctx.fill();
+
+            // 高光
+            ctx.fillStyle = `hsla(${nodeHue}, 80%, 80%, 0.3)`;
+            ctx.beginPath();
+            ctx.arc(s.x - size*0.2, s.y - size*0.2, size * 0.4, 0, Math.PI * 2);
+            ctx.fill();
+        }
+
+        this.drawHead();
+    }
+
+    drawHead() {
+        let head = this.segments[0];
+        let size = config.baseSize;
+        let eyeOffset = size * 0.5;
+        let eyeSize = size * 0.35;
+
+        let cos = Math.cos(head.angle);
+        let sin = Math.sin(head.angle);
+
+        let lx = head.x + cos * eyeOffset * 0.5 - sin * eyeOffset;
+        let ly = head.y + sin * eyeOffset * 0.5 + cos * eyeOffset;
+        let rx = head.x + cos * eyeOffset * 0.5 + sin * eyeOffset;
+        let ry = head.y + sin * eyeOffset * 0.5 - cos * eyeOffset;
+
+        // 眼白
+        ctx.fillStyle = '#fff';
+        ctx.beginPath(); ctx.arc(lx, ly, eyeSize, 0, Math.PI*2); ctx.fill();
+        ctx.beginPath(); ctx.arc(rx, ry, eyeSize, 0, Math.PI*2); ctx.fill();
+
+        // 瞳孔
+        ctx.fillStyle = '#000';
+        let pupilOff = eyeSize * 0.4;
+        ctx.beginPath(); ctx.arc(lx + cos*pupilOff, ly + sin*pupilOff, eyeSize*0.5, 0, Math.PI*2); ctx.fill();
+        ctx.beginPath(); ctx.arc(rx + cos*pupilOff, ry + sin*pupilOff, eyeSize*0.5, 0, Math.PI*2); ctx.fill();
+    }
+}
+
+const creature = new Creature();
+
+
+/**
+ * 4. 时钟逻辑
+ */
+function updateClock() {
+    const now = new Date();
+    const timeStr = now.toLocaleTimeString('en-GB', { hour12: false });
+    const dateStr = now.toLocaleDateString('zh-CN', { year: 'numeric', month: 'long', day: 'numeric', weekday: 'long' });
+
+    document.getElementById('time-display').innerText = timeStr;
+    document.getElementById('date-display').innerText = dateStr;
+}
+setInterval(updateClock, 1000);
+updateClock();
+
+
+/**
+ * 5. 主循环
+ */
+function animate() {
+    ctx.clearRect(0, 0, width, height);
+
+    // 1. 绘制浮游星空
+    stars.forEach(star => {
+        star.update();
+        star.draw();
+    });
+
+    // 2. 绘制光标目标点
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.1)';
+    ctx.beginPath();
+    ctx.arc(mouse.x, mouse.y, 10, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // 3. 更新并绘制生物
+    creature.update();
+    creature.draw();
+
+    requestAnimationFrame(animate);
+}
+
+animate();
+
+</script>
+</body>
+</html>
